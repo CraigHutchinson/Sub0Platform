@@ -114,6 +114,7 @@ std::expected<std::optional<FileLock>, PlatformError> FileLock::tryAcquire(const
 
 std::expected<void, PlatformError> writeAll(int descriptor, std::string_view data)
 {
+    if (descriptor < 0) return std::unexpected(PlatformError{"write", EBADF, "invalid file descriptor"});
     const char* p = data.data();
     std::size_t left = data.size();
     while (left > 0) {
@@ -131,6 +132,7 @@ std::expected<void, PlatformError> writeAll(int descriptor, std::string_view dat
 
 std::expected<std::size_t, PlatformError> readSome(int descriptor, char* buffer, std::size_t size)
 {
+    if (descriptor < 0) return std::unexpected(PlatformError{"read", EBADF, "invalid file descriptor"});
     for (;;) {
         const int n = ::_read(descriptor, buffer, static_cast<unsigned>(std::min<std::size_t>(size, INT_MAX)));
         if (n >= 0) return static_cast<std::size_t>(n);
