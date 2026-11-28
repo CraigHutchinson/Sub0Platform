@@ -121,6 +121,7 @@ int main()
 #endif
         CHECK(got == "frame");
         CHECK(!writeAll(-1, "x").has_value());
+        CHECK(!readSome(-1, buf, sizeof buf).has_value());
     }
     ::removeTree(dir);   // check.hpp's, which retries; platform::removeTree is also in scope
     return finish();

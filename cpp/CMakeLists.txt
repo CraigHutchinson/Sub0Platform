@@ -8,7 +8,13 @@ include(cmake/Modules.cmake)
 option(SUB0PLATFORM_BUILD_TESTS "Build the platform tests and register them with CTest" ${PROJECT_IS_TOP_LEVEL})
 option(SUB0PLATFORM_INSTALL "Install the library, its headers and a package config" ${PROJECT_IS_TOP_LEVEL})
 
-set(SUB0PLATFORM_STRICT -Wall -Wextra -Werror)
+if(MSVC)
+  set(SUB0PLATFORM_STRICT /W3 /WX /utf-8)
+  set(SUB0PLATFORM_TEST_DEBUG /Z7)
+else()
+  set(SUB0PLATFORM_STRICT -Wall -Wextra -Werror)
+  set(SUB0PLATFORM_TEST_DEBUG -g)
+endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   # Clang is the strict reference compiler. GCC 15 adds two flow-based diagnostics that are not errors here, so GCC can still build:
   # both stay visible as warnings (the same two Sub0Squad keeps as warnings).
@@ -77,7 +83,7 @@ if(SUB0PLATFORM_BUILD_TESTS)
   foreach(t process proc host file net wait lease)
     add_executable(test_platform_${t} tests/test_platform_${t}.cpp)
     target_link_libraries(test_platform_${t} PRIVATE sub0platform)
-    target_compile_options(test_platform_${t} PRIVATE ${SUB0PLATFORM_STRICT} -g)   # line numbers when a test crashes
+    target_compile_options(test_platform_${t} PRIVATE ${SUB0PLATFORM_STRICT} ${SUB0PLATFORM_TEST_DEBUG})   # line numbers when a test crashes
     target_compile_definitions(test_platform_${t} PRIVATE SUB0PLATFORM_CHILD="$<TARGET_FILE:platform_child>")
     add_dependencies(test_platform_${t} platform_child)
     set_target_properties(test_platform_${t} PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
