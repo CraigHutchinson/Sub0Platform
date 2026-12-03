@@ -26,6 +26,8 @@ pip install -e .                                  # or add python/ to sys.path
 The plan, what moves from which repository and the decisions still open: Sub0Squad
 `docs/sessions/platform-unification.md`.
 
+See the [agent summary](docs/Sub0Platform-summary.md) for the C++ API and consumer entry points.
+
 ## Licence
 
 MIT, see [LICENSE](LICENSE).
