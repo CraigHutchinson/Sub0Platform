@@ -1,5 +1,6 @@
 # Sub0Platform tests on Windows and Linux: the Python package against the shared conformance vectors, with real
-# processes, files and locks; the C++ library (cpp/README.md) built and tested with CMake on Linux (GCC) and Windows (MinGW-w64, UCRT).
+# processes, files and locks; the C++ library (cpp/README.md) built and tested with CMake on Linux (GCC) and
+# Windows (MinGW-w64 UCRT, MSVC, clang-cl and Clang).
 name: tests
 on:
   push:
@@ -50,3 +51,30 @@ jobs:
         run: cmake --build cpp/build
       - name: Tests
         run: ctest --test-dir cpp/build --output-on-failure
+  # The Microsoft ABI: the compilers consumers on Windows use, each with its own warnings as errors.
+  cpp-windows-msvc:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: cl
+            configure: ""
+          - compiler: clang-cl
+            configure: -T ClangCL
+          - compiler: clang
+            configure: -G Ninja -DCMAKE_BUILD_TYPE=Debug
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      # Visual Studio's own Clang: its standard library refuses an older one, such as the runner's separate LLVM.
+      - name: Choose Visual Studio's clang++
+        if: matrix.compiler == 'clang'
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          "CXX=$vs\VC\Tools\Llvm\x64\bin\clang++.exe" >> $env:GITHUB_ENV
+      - name: Configure
+        run: cmake -S cpp -B cpp/build ${{ matrix.configure }}
+      - name: Build
+        run: cmake --build cpp/build --config Debug
+      - name: Tests
+        run: ctest --test-dir cpp/build -C Debug --output-on-failure

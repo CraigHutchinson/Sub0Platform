@@ -140,7 +140,7 @@ int main()
         CHECK(e && e->tag == 31);
     }
     {   // a stop request to a child that watches for them: it ends itself in order (Windows: its stop event, not TerminateProcess)
-        auto c = spawn(ProcessSpec{.argv = {kChild, "stoppable", "10000"}, .pipeOutput = true});
+        auto c = spawn(ProcessSpec{.argv = {kChild, "stoppable", "10000"}, .stdoutTo = Piped{}});
         CHECK(c.has_value());
         if (c) {
             Pipe out = c->takeStdout();
@@ -156,7 +156,7 @@ int main()
         }
     }
     {   // separate stdout and stderr pipes
-        auto c = spawn(ProcessSpec{.argv = {kChild, "outerr", "to-out", "to-err"}, .pipeOutput = true});
+        auto c = spawn(ProcessSpec{.argv = {kChild, "outerr", "to-out", "to-err"}, .stdoutTo = Piped{}, .stderrTo = Piped{}});
         CHECK(c.has_value());
         if (c) {
             Pipe out = c->takeStdout(), err = c->takeStderr();
@@ -177,11 +177,11 @@ int main()
     }
     {   // a replaced environment: only what the spec names (plus what a Windows program needs to start)
         setEnvironment("S0Q_TEST_INHERITED", "yes");
-        std::vector<std::string> env{"S0Q_TEST_GIVEN=given"};
+        ChildEnvironment env{.inherit = false, .set = {{"S0Q_TEST_GIVEN", "given"}}};
         for (const char* key : {"SYSTEMROOT", "PATH"})
-            if (const auto v = getEnvironment(key)) env.push_back(std::string{key} + "=" + *v);
-        auto given = spawn(ProcessSpec{.argv = {kChild, "env", "S0Q_TEST_GIVEN"}, .environment = env, .pipeOutput = true});
-        auto inherited = spawn(ProcessSpec{.argv = {kChild, "env", "S0Q_TEST_INHERITED"}, .environment = env, .pipeOutput = true});
+            if (const auto v = getEnvironment(key)) env.set.emplace_back(key, *v);
+        auto given = spawn(ProcessSpec{.argv = {kChild, "env", "S0Q_TEST_GIVEN"}, .stdoutTo = Piped{}, .environment = env});
+        auto inherited = spawn(ProcessSpec{.argv = {kChild, "env", "S0Q_TEST_INHERITED"}, .stdoutTo = Piped{}, .environment = env});
         CHECK(given.has_value() && inherited.has_value());
         if (given && inherited) {
             Pipe g = given->takeStdout(), i = inherited->takeStdout();

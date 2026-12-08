@@ -10,6 +10,14 @@
 //   sleep MS               sleep MS milliseconds
 //   pwd                    the working directory, no line break
 //   env NAME               the variable's value, no line break
+//   envset NAME            "unset", or "=" and the variable's value
+//   args TEXT...           each TEXT as received (UTF-8), each followed by a NUL
+//   cat                    stdin to stdout until it ends
+//   serve                  for each line "N" on stdin: "blob N", a line break, N bytes "b" and a line break; ends with its input
+//   count                  the number of bytes on stdin, no line break
+//   flood N                before reading anything: N bytes "o" to stdout and N bytes "e" to stderr, a block of each in turn; then cat
+//   countlater PATH        close stdout and stderr, then write the number of bytes on stdin to the file PATH
+//   holdinput SELF         start SELF sleep 3000 sharing this stdin and nothing else, then exit 0 without reading or waiting
 //   held HANDLE PATH       "leaked" if the descriptor (POSIX) or handle (Windows) HANDLE is open here and is the file PATH, else "closed"
 //   tree PIDFILE SELF      start SELF sleep 30000 (a grandchild), write its id to PIDFILE, wait for it
 //   event VAR TEXT         TEXT and a line break to the inherited event pipe the variable VAR names
@@ -18,6 +26,7 @@
 #include "sub0platform/proc.hpp"
 #include "sub0platform/wait.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -55,6 +64,16 @@ void put(std::FILE* f, std::string_view s)
 
 void sleepMs(const char* ms) { std::this_thread::sleep_for(std::chrono::milliseconds(std::atoll(ms))); }
 
+/// Reads stdin to its end, handing each block to `take`; the number of bytes.
+template <class Take>
+std::size_t readInput(Take take)
+{
+    char buf[4096];
+    std::size_t total = 0;
+    for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, stdin)) > 0; total += n) take(std::string_view(buf, n));
+    return total;
+}
+
 bool heldOpen(const char* value, const fs::path& path)
 {
     std::error_code ec;
@@ -78,6 +97,7 @@ bool heldOpen(const char* value, const fs::path& path)
 int main(int argc, char** argv)
 {
 #if defined(_WIN32)
+    ::_setmode(::_fileno(stdin), _O_BINARY);
     ::_setmode(::_fileno(stdout), _O_BINARY);
     ::_setmode(::_fileno(stderr), _O_BINARY);
 #endif
@@ -105,6 +125,56 @@ int main(int argc, char** argv)
     if (mode == "sleep" && argc == 3) { sleepMs(argv[2]); return 0; }
     if (mode == "pwd") { put(stdout, fs::current_path().string()); return 0; }
     if (mode == "env" && argc == 3) { put(stdout, sub0platform::getEnvironment(argv[2]).value_or("")); return 0; }
+    if (mode == "envset" && argc == 3) {
+        const auto v = sub0platform::getEnvironment(argv[2]);
+        put(stdout, v ? "=" + *v : std::string("unset"));
+        return 0;
+    }
+    if (mode == "args") {
+#if defined(_WIN32)
+        // argv is in the ANSI code page here; the command line itself is UTF-16.
+        const auto all = sub0platform::commandLine(sub0platform::currentProcess());
+        if (!all) return 75;
+        for (std::size_t i = 2; i < all->size(); ++i) { put(stdout, (*all)[i]); put(stdout, std::string_view("\0", 1)); }
+#else
+        for (int i = 2; i < argc; ++i) { put(stdout, argv[i]); put(stdout, std::string_view("\0", 1)); }
+#endif
+        return 0;
+    }
+    if (mode == "serve") {
+        for (char line[64]; std::fgets(line, sizeof line, stdin);) {
+            const std::size_t n = static_cast<std::size_t>(std::atoll(line));
+            put(stdout, "blob " + std::to_string(n) + "\n" + std::string(n, 'b') + "\n");
+        }
+        return 0;
+    }
+    if (mode == "cat") { readInput([](std::string_view s) { put(stdout, s); }); return 0; }
+    if (mode == "count") { put(stdout, std::to_string(readInput([](std::string_view) {}))); return 0; }
+    if (mode == "flood" && argc == 3) {
+        const std::string o(4096, 'o'), e(4096, 'e');
+        for (std::size_t left = static_cast<std::size_t>(std::atoll(argv[2])); left > 0;) {
+            const std::size_t n = std::min(left, o.size());
+            put(stdout, std::string_view(o).substr(0, n));
+            put(stderr, std::string_view(e).substr(0, n));
+            left -= n;
+        }
+        readInput([](std::string_view s) { put(stdout, s); });
+        return 0;
+    }
+    if (mode == "countlater" && argc == 3) {
+        std::fclose(stdout);
+        std::fclose(stderr);
+        const std::size_t total = readInput([](std::string_view) {});
+        std::ofstream(fs::path(argv[2]), std::ios::binary) << total;
+        return 0;
+    }
+    if (mode == "holdinput" && argc == 3) {
+        auto c = sub0platform::spawn(sub0platform::ProcessSpec{.argv = {argv[2], "sleep", "3000"},
+                                                               .stdinFrom = sub0platform::Inherit{},
+                                                               .stdoutTo = sub0platform::NullDevice{},
+                                                               .stderrTo = sub0platform::NullDevice{}});
+        return c ? 0 : 76;
+    }
     if (mode == "held" && argc == 4) { put(stdout, heldOpen(argv[2], argv[3]) ? "leaked" : "closed"); return 0; }
     if (mode == "tree" && argc == 4) {
         auto c = sub0platform::spawn(sub0platform::ProcessSpec{.argv = {argv[3], "sleep", "30000"}});
