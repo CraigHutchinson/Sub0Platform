@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Configure
-        run: cmake -S cpp -B cpp/build }
+        run: cmake -S cpp -B cpp/build ${{ matrix.configure }}
       - name: Build
         run: cmake --build cpp/build --config Debug
       - name: Tests

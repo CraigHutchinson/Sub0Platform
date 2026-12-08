@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -49,6 +50,25 @@ private:
 
 /// Why a spec cannot be started as it is (a missing program, a NUL byte, a bad variable name), or nullopt. Implemented in process.cpp.
 [[nodiscard]] std::optional<std::string> specFault(const ProcessSpec& spec);
+
+/// Ends the child and waits for it when an exception leaves the run that started it (no memory for its output), so none is left behind.
+class EndOnThrow
+{
+public:
+    explicit EndOnThrow(Child& child) : child_(child) {}
+    EndOnThrow(const EndOnThrow&) = delete;
+    EndOnThrow& operator=(const EndOnThrow&) = delete;
+    ~EndOnThrow()
+    {
+        if (std::uncaught_exceptions() <= before_) return;
+        child_.kill();
+        (void)child_.wait();
+    }
+
+private:
+    Child& child_;
+    int before_ = std::uncaught_exceptions();
+};
 
 /// Keeps the last `max` bytes of a stream in `text`, noting in `truncated` that the start was dropped.
 struct OutputTail

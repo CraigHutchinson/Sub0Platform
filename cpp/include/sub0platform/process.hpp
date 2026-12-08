@@ -3,7 +3,9 @@
 /// Starting and waiting for child processes: the one launcher of the program. Arguments are a vector, never a shell
 /// string. Every child gets only its own standard streams (and the event pipe when asked for): descriptors and handles
 /// the caller holds are never inherited. `spawn` starts a child; `runCaptured` runs one to its end, feeding its input
-/// and collecting its output.
+/// and collecting its output. On Windows that holds for what starts here: other code in the same program that starts a
+/// child letting it inherit every inheritable handle can, at that moment, give it this child's end of a pipe, which then
+/// stays open as long as that other child runs.
 
 #include "sub0platform/error.hpp"
 

@@ -216,6 +216,8 @@ void testPathSearch(const fs::path& dir)
     setEnvironment("PATH", bin.string() + separator + path);
     CHECK(succeeded(runCaptured(ProcessSpec{.argv = {"s0q-path-only", "exit", "0"}})));
 #if defined(_WIN32)
+    setEnvironment("PATH", "\"" + bin.string() + "\";" + path);   // a quoted entry
+    CHECK(succeeded(runCaptured(ProcessSpec{.argv = {"s0q-path-only", "exit", "0"}})));
     CHECK(succeeded(runCaptured(ProcessSpec{.argv = {"s0q-path-only.exe", "exit", "0"}})));
     // the child's own PATH does not choose the program: the caller's does, as on POSIX
     CHECK(succeeded(runCaptured(ProcessSpec{.argv = {"s0q-path-only", "exit", "0"}, .environment = {.set = {{"PATH", path}}}})));

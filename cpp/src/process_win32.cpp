@@ -12,6 +12,7 @@
 #include <charconv>
 #include <cwchar>
 #include <thread>
+#include <utility>
 
 namespace sub0platform {
 
@@ -24,7 +25,7 @@ constexpr DWORD kTerminateCode = 128 + 15;   // what a shell reports for SIGTERM
 constexpr DWORD kKillCode = 128 + 9;
 
 /// One argument, quoted so CommandLineToArgvW and the C runtime read it back unchanged.
-std::wstring quoted(const std::wstring& a)
+std::wstring quotedArgument(const std::wstring& a)
 {
     if (!a.empty() && a.find_first_of(L" \t\n\v\"") == std::wstring::npos) return a;
     std::wstring out = L"\"";
@@ -186,12 +187,13 @@ std::wstring findProgram(const std::wstring& name)
         if (size < all.size()) { all.resize(size); break; }
     }
     const std::wstring file = name.find(L'.') == std::wstring::npos ? name + L".exe" : name;
-    for (std::size_t at = 0; at <= all.size();) {
-        const std::size_t semi = std::min(all.find(L';', at), all.size());
-        std::wstring directory = all.substr(at, semi - at);
-        at = semi + 1;
-        std::erase(directory, L'"');
-        const std::filesystem::path folder{directory};
+    std::wstring directory;
+    bool inQuotes = false;
+    for (std::size_t at = 0; at <= all.size(); ++at) {
+        const wchar_t c = at < all.size() ? all[at] : L'\0';
+        if (c == L'"') { inQuotes = !inQuotes; continue; }   // a quoted entry may hold ';', and the quotes are not part of the name
+        if (c != L'\0' && (c != L';' || inQuotes)) { directory.push_back(c); continue; }
+        const std::filesystem::path folder{std::exchange(directory, {})};
         if (!folder.is_absolute()) continue;   // "", "." and other relative entries would mean the current directory
         const std::filesystem::path candidate = folder / file;
         const DWORD attributes = ::GetFileAttributesW(candidate.c_str());
@@ -234,8 +236,8 @@ std::expected<Child, PlatformError> start(const ProcessSpec& spec, const OutputS
             application.clear();
         }
     }
-    std::wstring command = quoted(first);
-    for (std::size_t i = 1; i < spec.argv.size(); ++i) command += L" " + quoted(win32::widen(spec.argv[i]));
+    std::wstring command = quotedArgument(first);
+    for (std::size_t i = 1; i < spec.argv.size(); ++i) command += L" " + quotedArgument(win32::widen(spec.argv[i]));
 
     const bool fed = std::holds_alternative<std::string>(spec.stdinFrom);
     if ((fed && !pipes.in.open()) || (std::holds_alternative<Piped>(out) && !pipes.out.open()) || (std::holds_alternative<Piped>(err) && !pipes.err.open()))
@@ -491,6 +493,7 @@ std::expected<Captured, PlatformError> runCaptured(const ProcessSpec& spec, cons
     Pipes pipes;
     auto child = start(spec, Piped{}, std::holds_alternative<Unset>(spec.stderrTo) ? ErrorStream{WithStdout{}} : spec.stderrTo, pipes);
     if (!child) return std::unexpected(child.error());
+    const detail::EndOnThrow endOnThrow{*child};
     pipes.events.read.reset();   // nobody here reads events: a child that writes some must not wait for it
 
     std::string_view input;

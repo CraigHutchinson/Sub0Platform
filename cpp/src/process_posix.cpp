@@ -318,6 +318,7 @@ std::expected<Captured, PlatformError> runCaptured(const ProcessSpec& spec, cons
     Pipes pipes;
     auto child = start(spec, Piped{}, std::holds_alternative<Unset>(spec.stderrTo) ? ErrorStream{WithStdout{}} : spec.stderrTo, pipes);
     if (!child) return std::unexpected(child.error());
+    const detail::EndOnThrow endOnThrow{*child};
     pipes.events.closeRead();   // nobody here reads events: a child that writes some must not wait for it
 
     std::string_view input;
