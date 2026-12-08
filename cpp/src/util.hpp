@@ -3,10 +3,14 @@
 /// Private to the platform library's backends, on every system: a deadline from an optional timeout, the one place that turns
 /// "wait up to this long" into the milliseconds a system wait takes; and the one-call file replace that atomic writes end with.
 
+#include "sub0platform/process.hpp"
+
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <system_error>
 
 namespace sub0platform::detail {
@@ -41,6 +45,29 @@ public:
 
 private:
     std::optional<Clock::time_point> at_;
+};
+
+/// Why a spec cannot be started as it is (a missing program, a NUL byte, a bad variable name), or nullopt. Implemented in process.cpp.
+[[nodiscard]] std::optional<std::string> specFault(const ProcessSpec& spec);
+
+/// Keeps the last `max` bytes of a stream in `text`, noting in `truncated` that the start was dropped.
+struct OutputTail
+{
+    std::string& text;
+    bool& truncated;
+    std::size_t max;
+
+    void append(const char* data, std::size_t size)
+    {
+        text.append(data, size);
+        if (text.size() / 2 > max) trim();   // in large steps, not on every read
+    }
+    void trim()
+    {
+        if (text.size() <= max) return;
+        text.erase(0, text.size() - max);
+        truncated = true;
+    }
 };
 
 }  // namespace sub0platform::detail
