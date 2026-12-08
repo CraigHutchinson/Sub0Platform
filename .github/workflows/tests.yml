@@ -62,10 +62,16 @@ jobs:
           - compiler: clang-cl
             configure: -T ClangCL
           - compiler: clang
-            configure: -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Debug
+            configure: -G Ninja -DCMAKE_BUILD_TYPE=Debug
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+      # Visual Studio's own Clang: its standard library refuses an older one, such as the runner's separate LLVM.
+      - name: Choose Visual Studio's clang++
+        if: matrix.compiler == 'clang'
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          "CXX=$vs\VC\Tools\Llvm\x64\bin\clang++.exe" >> $env:GITHUB_ENV
       - name: Configure
         run: cmake -S cpp -B cpp/build ${{ matrix.configure }}
       - name: Build

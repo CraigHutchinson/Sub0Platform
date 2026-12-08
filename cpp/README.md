@@ -26,7 +26,7 @@ it reads the system's copy as UTF-8, the encoding `setEnvironment` writes; the C
 
 | Member | Settings | Default |
 |---|---|---|
-| `stdinFrom` | `NullDevice`, `Inherit`, or a string holding the input (`runCaptured` only) | `NullDevice` |
+| `stdinFrom` | `NullDevice`, `Inherit`, `Piped` (`spawn` only), or a string holding the input (`runCaptured` only) | `NullDevice` |
 | `stdoutTo` | `Inherit`, `NullDevice`, `Piped`, `ToFile{path, append, perms}` | the caller's; captured by `runCaptured` |
 | `stderrTo` | the same, or `WithStdout` | the caller's; with stdout under `runCaptured` |
 | `environment` | `ChildEnvironment{inherit, set, unset}` | the caller's |
@@ -43,6 +43,11 @@ const bool ok = ran && ran->status.exited() && ran->status.code == 0;   // ran->
 
 `runCaptured` keeps the last 512 KiB of each captured stream unless `maxBytes` says otherwise. A child that ends without reading all of its
 input is not an error and raises no `SIGPIPE` in the caller.
+
+To keep a child and ask it one thing at a time, spawn it with `stdinFrom` and `stdoutTo` both `Piped`. `Child::takeStdin` gives a `PipeWriter`
+(`write`, `close`) and `Child::takeStdout` a `Pipe` (`readSome`). A write to a child that has gone is an error, and closing the writer ends the
+child's input. `readSome` without a timeout waits in the system's own read; on Windows a read with a timeout polls, which costs milliseconds,
+so leave the timeout off where each exchange must be fast.
 
 A bare program name is searched in the caller's `PATH`. On Windows only absolute `PATH` directories are searched, with `.exe` added to a name
 that has no extension: the current directory and the calling program's directory are not searched.

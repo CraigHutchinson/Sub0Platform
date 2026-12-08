@@ -139,6 +139,99 @@ void testInput(const fs::path& dir)
     }
 }
 
+/// A child held open in both directions: asked one thing at a time, over its life.
+void testConversation()
+{
+    {   // a header line, then that many bytes; some answers far past a pipe's buffer; closing the input ends it
+        auto c = spawn(ProcessSpec{.argv = {kChild, "serve"}, .stdinFrom = Piped{}, .stdoutTo = Piped{}});
+        CHECK(c.has_value());
+        if (!c) return;
+        PipeWriter ask = c->takeStdin();
+        Pipe answers = c->takeStdout();
+        CHECK(ask.isOpen() && answers.isOpen() && !c->takeStdin().isOpen());
+        std::string held;
+        char buf[1 << 16];
+        const auto receive = [&](std::size_t size) {   // until `held` has that much
+            while (held.size() < size) {
+                const auto n = answers.readSome(buf, sizeof buf);
+                if (!n || !*n || **n == 0) return false;
+                held.append(buf, **n);
+            }
+            return true;
+        };
+        for (int i = 0; i < 300; ++i) {
+            const std::size_t size = i % 100 == 99 ? 1u << 20 : static_cast<std::size_t>(i * 7);
+            CHECK(ask.write(std::to_string(size) + "\n", 30s).has_value());
+            const std::string header = "blob " + std::to_string(size) + "\n";
+            if (!receive(header.size() + size + 1)) { CHECK(!"the answer ended early"); break; }
+            CHECK(held == header + std::string(size, 'b') + "\n");
+            held.clear();
+        }
+        ask.close();
+        CHECK(!ask.isOpen() && !ask.write("late").has_value());
+        CHECK(!receive(1));   // its output ends too
+        CHECK(c->wait(30s).value_or(ExitStatus{}).code == 0);
+    }
+    {   // writing on one thread while reading on another moves any amount both ways
+        auto c = spawn(ProcessSpec{.argv = {kChild, "cat"}, .stdinFrom = Piped{}, .stdoutTo = Piped{}});
+        CHECK(c.has_value());
+        if (c) {
+            const std::string bytes = pattern(kLarge);
+            std::string got;
+            bool wrote = false;
+            {
+                std::jthread writer([&, ask = c->takeStdin()]() mutable { wrote = ask.write(bytes, 60s).has_value(); });
+                Pipe answers = c->takeStdout();
+                char buf[1 << 16];
+                for (;;) {
+                    const auto n = answers.readSome(buf, sizeof buf);
+                    if (!n || !*n || **n == 0) break;
+                    got.append(buf, **n);
+                }
+            }
+            CHECK(wrote && got == bytes);
+            CHECK(c->wait(30s).value_or(ExitStatus{}).code == 0);
+        }
+    }
+    {   // a child that has ended: writing to it is an error, never a SIGPIPE (whose default would end this test)
+        auto c = spawn(ProcessSpec{.argv = {kChild, "exit", "0"}, .stdinFrom = Piped{}});
+        CHECK(c.has_value());
+        if (c) {
+            PipeWriter ask = c->takeStdin();
+            CHECK(c->wait(30s).has_value());
+            const auto written = ask.write("anyone there?\n", 30s);
+            CHECK(!written.has_value() && written.error().code != 0 && !ask.isOpen());
+        }
+    }
+    {   // a child that does not read: the write gives up at its timeout
+        auto c = spawn(ProcessSpec{.argv = {kChild, "sleep", "30000"}, .stdinFrom = Piped{}});
+        CHECK(c.has_value());
+        if (c) {
+            PipeWriter ask = c->takeStdin();
+            const auto began = std::chrono::steady_clock::now();
+            CHECK(!ask.write(pattern(kLarge), 300ms).has_value() && !ask.isOpen());
+            CHECK(std::chrono::steady_clock::now() - began < 10s);
+            CHECK(c->kill() && c->wait(30s).has_value());
+        }
+    }
+    {   // an input nobody takes ends with the Child that holds it; runCaptured has nobody to write one
+        ProcessId id = 0;
+        std::uint64_t stamp = 0;
+        {
+            auto c = spawn(ProcessSpec{.argv = {kChild, "count"}, .stdinFrom = Piped{}, .stdoutTo = NullDevice{}});
+            CHECK(c.has_value());
+            if (c) {
+                id = c->id();
+                stamp = processStart(id).value_or(0);
+            }
+        }
+        bool ended = false;
+        for (int i = 0; i < 500 && !ended; ++i) { ended = !isAlive(id, stamp); if (!ended) std::this_thread::sleep_for(20ms); }
+        CHECK(ended);
+        CHECK(!runCaptured(ProcessSpec{.argv = {kChild, "count"}, .stdinFrom = Piped{}}).has_value());
+    }
+}
+
 /// Set and unset over the inherited environment, or a replacement of it.
 void testEnvironment()
 {
@@ -314,6 +407,10 @@ int main()
         CHECK(!spawn(ProcessSpec{.argv = {kChild, "cat"}, .stdinFrom = "nobody feeds this"}).has_value());
     }
     testInput(dir);
+#if !defined(_WIN32)
+    std::signal(SIGPIPE, SIG_DFL);
+#endif
+    testConversation();
     testEnvironment();
     testArguments();
     testPathSearch(dir);

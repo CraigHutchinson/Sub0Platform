@@ -66,6 +66,7 @@ struct ChildPipe
     }
     void closeRead() { if (read >= 0) ::close(read); read = -1; }
     void closeWrite() { if (write >= 0) ::close(write); write = -1; }
+    int takeWrite() { const int w = write; write = -1; return w; }
     Pipe takeRead() { const int r = read; read = -1; return r >= 0 ? Pipe{r} : Pipe{}; }
 };
 
@@ -92,14 +93,14 @@ std::vector<std::string> environmentOf(const ChildEnvironment& wanted)
     return entries;
 }
 
-/// Starts `spec` with stdout and stderr as `out` and `err` say. A string stdinFrom gets `pipes.in`, which the caller feeds.
+/// Starts `spec` with stdout and stderr as `out` and `err` say. A string or Piped stdinFrom gets `pipes.in`, which the caller writes.
 std::expected<Child, PlatformError> start(const ProcessSpec& spec, const OutputStream& out, const ErrorStream& err, Pipes& pipes)
 {
     if (const auto fault = detail::specFault(spec)) return std::unexpected(PlatformError{"start a process", EINVAL, "cannot start a process: " + *fault});
     const std::string& program = spec.argv.front();
     const std::string what = "start '" + program + "'" + (spec.cwd.empty() ? std::string{} : " in " + spec.cwd.string());
-    const bool fed = std::holds_alternative<std::string>(spec.stdinFrom);
-    if ((fed && !pipes.in.open()) || (std::holds_alternative<Piped>(out) && !pipes.out.open()) || (std::holds_alternative<Piped>(err) && !pipes.err.open()))
+    const bool pipedInput = std::holds_alternative<std::string>(spec.stdinFrom) || std::holds_alternative<Piped>(spec.stdinFrom);
+    if ((pipedInput && !pipes.in.open()) || (std::holds_alternative<Piped>(out) && !pipes.out.open()) || (std::holds_alternative<Piped>(err) && !pipes.err.open()))
         return std::unexpected(errorOf("create the pipes for " + what, errno));
     if (!spec.eventPipeVariable.empty() && !pipes.events.open()) return std::unexpected(errorOf("create the event pipe for " + what, errno));
     SpawnSetup s;
@@ -109,7 +110,7 @@ std::expected<Child, PlatformError> start(const ProcessSpec& spec, const OutputS
         posix_spawn_file_actions_addopen(&s.actions, fd, file.path.c_str(), flags, static_cast<mode_t>(file.perms));
     };
     if (std::holds_alternative<NullDevice>(spec.stdinFrom)) posix_spawn_file_actions_addopen(&s.actions, 0, "/dev/null", O_RDONLY, 0);
-    else if (fed) posix_spawn_file_actions_adddup2(&s.actions, pipes.in.read, 0);
+    else if (pipedInput) posix_spawn_file_actions_adddup2(&s.actions, pipes.in.read, 0);
     if (std::holds_alternative<NullDevice>(out)) posix_spawn_file_actions_addopen(&s.actions, 1, "/dev/null", O_WRONLY, 0);
     else if (std::holds_alternative<Piped>(out)) posix_spawn_file_actions_adddup2(&s.actions, pipes.out.write, 1);
     else if (const auto* file = std::get_if<ToFile>(&out)) toFile(1, *file);
@@ -184,6 +185,45 @@ ssize_t writeQuietly(int fd, const char* data, std::size_t size)
 
 }  // namespace
 
+PipeWriter& PipeWriter::operator=(PipeWriter&& o) noexcept
+{
+    if (this != &o) {
+        close();
+        native_ = o.native_;
+        event_ = o.event_;
+        o.native_ = o.event_ = -1;
+    }
+    return *this;
+}
+
+void PipeWriter::close()
+{
+    if (native_ != -1) ::close(static_cast<int>(native_));
+    native_ = -1;
+}
+
+std::expected<void, PlatformError> PipeWriter::write(std::string_view data, std::optional<std::chrono::milliseconds> timeout)
+{
+    if (native_ == -1) return std::unexpected(PlatformError{"write to a child's input", EBADF, "cannot write to a child's input: the pipe is not open"});
+    const int fd = static_cast<int>(native_);
+    const detail::Deadline deadline{timeout};
+    const auto fail = [&](int code) {
+        close();
+        return std::unexpected(errorOf("write to a child's input", code));
+    };
+    while (!data.empty()) {
+        const ssize_t n = writeQuietly(fd, data.data(), data.size());
+        if (n >= 0) { data.remove_prefix(static_cast<std::size_t>(n)); continue; }
+        if (errno == EINTR) continue;
+        if (errno != EAGAIN) return fail(errno);
+        pollfd p{fd, POLLOUT, 0};
+        const int ready = ::poll(&p, 1, static_cast<int>(deadline.msLeft()));
+        if (ready < 0 && errno != EINTR) return fail(errno);
+        if (ready == 0) return fail(ETIMEDOUT);
+    }
+    return {};
+}
+
 Pipe& Pipe::operator=(Pipe&& o) noexcept
 {
     if (this != &o) {
@@ -226,8 +266,8 @@ std::expected<void, PlatformError> writeToInherited(std::string_view handleText,
 }
 
 Child::Child(Child&& o) noexcept
-    : id_(o.id_), leadsGroup_(o.leadsGroup_), status_(o.status_), handle_(o.handle_), group_(o.group_), endedBy_(o.endedBy_), stdout_(std::move(o.stdout_)),
-      stderr_(std::move(o.stderr_)), events_(std::move(o.events_))
+    : id_(o.id_), leadsGroup_(o.leadsGroup_), status_(o.status_), handle_(o.handle_), group_(o.group_), endedBy_(o.endedBy_), stdin_(std::move(o.stdin_)),
+      stdout_(std::move(o.stdout_)), stderr_(std::move(o.stderr_)), events_(std::move(o.events_))
 {
     o.id_ = 0;
 }
@@ -243,6 +283,7 @@ Child& Child::operator=(Child&& o) noexcept
         handle_ = o.handle_;   // unused on POSIX: a pid is the whole handle
         group_ = o.group_;
         endedBy_ = o.endedBy_;
+        stdin_ = std::move(o.stdin_);
         stdout_ = std::move(o.stdout_);
         stderr_ = std::move(o.stderr_);
         events_ = std::move(o.events_);
@@ -251,8 +292,9 @@ Child& Child::operator=(Child&& o) noexcept
     return *this;
 }
 
-void Child::attachPipes(Pipe out, Pipe err, Pipe events)
+void Child::attachPipes(PipeWriter in, Pipe out, Pipe err, Pipe events)
 {
+    stdin_ = std::move(in);
     stdout_ = std::move(out);
     stderr_ = std::move(err);
     events_ = std::move(events);
@@ -307,12 +349,23 @@ std::expected<Child, PlatformError> spawn(const ProcessSpec& spec)
         return std::unexpected(PlatformError{"start a process", EINVAL, "cannot start a process: nothing would feed its input; use runCaptured"});
     Pipes pipes;
     auto child = start(spec, spec.stdoutTo, spec.stderrTo, pipes);
-    if (child) child->attachPipes(pipes.out.takeRead(), pipes.err.takeRead(), pipes.events.takeRead());
+    if (!child) return child;
+    // Non-blocking, so a write can keep to its timeout. It is a description of its own: the child's end stays blocking.
+    if (pipes.in.write >= 0 && ::fcntl(pipes.in.write, F_SETFL, O_NONBLOCK) != 0) {
+        const auto error = errorOf("prepare the input of '" + spec.argv.front() + "'", errno);
+        child->kill();
+        (void)child->wait();
+        return std::unexpected(error);
+    }
+    const int input = pipes.in.takeWrite();
+    child->attachPipes(input >= 0 ? PipeWriter{input} : PipeWriter{}, pipes.out.takeRead(), pipes.err.takeRead(), pipes.events.takeRead());
     return child;
 }
 
 std::expected<Captured, PlatformError> runCaptured(const ProcessSpec& spec, const CaptureOptions& options)
 {
+    if (std::holds_alternative<Piped>(spec.stdinFrom))
+        return std::unexpected(PlatformError{"capture output", EINVAL, "cannot capture output: nobody would write the piped input; give the bytes, or use spawn"});
     if (!std::holds_alternative<Unset>(spec.stdoutTo) && !std::holds_alternative<Piped>(spec.stdoutTo))
         return std::unexpected(PlatformError{"capture output", EINVAL, "cannot capture output: the process spec sends stdout elsewhere"});
     Pipes pipes;

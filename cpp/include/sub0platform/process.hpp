@@ -3,7 +3,7 @@
 /// Starting and waiting for child processes: the one launcher of the program. Arguments are a vector, never a shell
 /// string. Every child gets only its own standard streams (and the event pipe when asked for): descriptors and handles
 /// the caller holds are never inherited. `spawn` starts a child; `runCaptured` runs one to its end, feeding its input
-/// and collecting its output. On Windows that holds for what starts here: other code in the same program that starts a
+/// and collecting its output; a child held open for a conversation is spawned with piped streams. On Windows that holds for what starts here: other code in the same program that starts a
 /// child letting it inherit every inheritable handle can, at that moment, give it this child's end of a pipe, which then
 /// stays open as long as that other child runs.
 
@@ -50,6 +50,33 @@ private:
     std::intptr_t native_ = -1;
 };
 
+/// The write end of the pipe to a child's stdin (Piped), for a child that is given its input over its life. Move-only. Closing it, or destroying it,
+/// is the end of the child's input. One writer at a time.
+class PipeWriter
+{
+public:
+    PipeWriter() = default;
+    /// For the implementation: wraps a native write end (a descriptor on POSIX; a HANDLE on Windows, with the event of its writes).
+    explicit PipeWriter(std::intptr_t native, std::intptr_t event = -1) : native_(native), event_(event) {}
+    PipeWriter(const PipeWriter&) = delete;
+    PipeWriter& operator=(const PipeWriter&) = delete;
+    PipeWriter(PipeWriter&& o) noexcept : native_(o.native_), event_(o.event_) { o.native_ = o.event_ = -1; }
+    PipeWriter& operator=(PipeWriter&& o) noexcept;
+    ~PipeWriter() { close(); }
+
+    [[nodiscard]] bool isOpen() const { return native_ != -1; }
+    /// Writes all of `data`, waiting while the child has not made room, up to `timeout` in all (none: as long as it takes). An error when the child
+    /// no longer reads (it ended or closed its input; no SIGPIPE is raised here) or when the time ran out. A failed write closes the pipe, because
+    /// part of the data may have arrived. A child that answers while it is still being written to stops when its output pipe is full, and then
+    /// neither side moves: read between writes, or write on a thread of its own.
+    [[nodiscard]] std::expected<void, PlatformError> write(std::string_view data, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+    void close();
+
+private:
+    std::intptr_t native_ = -1;
+    std::intptr_t event_ = -1;
+};
+
 /// A standard stream's setting when the caller states none: the caller's own stream under `spawn`; under `runCaptured`, stdout is captured and
 /// stderr goes with it.
 struct Unset
@@ -63,7 +90,7 @@ struct Inherit
 struct NullDevice
 {
 };
-/// A pipe back to the caller: Child::takeStdout and takeStderr after `spawn`, Captured after `runCaptured`.
+/// A pipe to or from the caller: Child::takeStdin, takeStdout and takeStderr after `spawn`; Captured after `runCaptured` (outputs only).
 struct Piped
 {
 };
@@ -82,8 +109,9 @@ struct WithStdout
 
 /// Where a child reads its standard input from. A string is the input itself, any bytes: `runCaptured` feeds it through a pipe while it collects
 /// the output, so neither side waits on the other; a child that stops reading or ends early is not an error and raises no SIGPIPE here (how it
-/// ended says whether it did its work). `spawn` refuses a string, because nothing would feed it.
-using InputStream = std::variant<NullDevice, Inherit, std::string>;
+/// ended says whether it did its work). `spawn` refuses a string, because nothing would feed it, and takes Piped for input written over the child's
+/// life (Child::takeStdin), which `runCaptured` refuses.
+using InputStream = std::variant<NullDevice, Inherit, Piped, std::string>;
 using OutputStream = std::variant<Unset, Inherit, NullDevice, Piped, ToFile>;
 using ErrorStream = std::variant<Unset, Inherit, NullDevice, Piped, ToFile, WithStdout>;
 
@@ -154,12 +182,14 @@ public:
     /// Ends it at once (SIGKILL on POSIX); its whole group when it leads one. False when it is already gone.
     bool kill();
 
-    /// The read ends of its pipes (Piped, ProcessSpec::eventPipeVariable), each handed out once; an unopened Pipe when there is none.
+    /// The ends of its pipes (Piped, ProcessSpec::eventPipeVariable), each handed out once; unopened when there is none. An input nobody takes is
+    /// closed with this object.
+    [[nodiscard]] PipeWriter takeStdin() { return std::move(stdin_); }
     [[nodiscard]] Pipe takeStdout() { return std::move(stdout_); }
     [[nodiscard]] Pipe takeStderr() { return std::move(stderr_); }
     [[nodiscard]] Pipe takeEvents() { return std::move(events_); }
     /// For the implementation: hands it its pipes.
-    void attachPipes(Pipe out, Pipe err, Pipe events);
+    void attachPipes(PipeWriter in, Pipe out, Pipe err, Pipe events);
 
     /// Reap every ended child of this process without waiting (on POSIX a subreaper, becomeSubreaper, inherits the orphans of its tree, and they stay
     /// as zombies until reaped), keeping this child's status when it is among them. No effect on Windows, which keeps no zombies.
@@ -172,6 +202,7 @@ private:
     std::intptr_t handle_ = 0;   ///< native process handle (Windows), 0 when none
     std::intptr_t group_ = 0;    ///< native group handle (a Windows job object), 0 when none
     int endedBy_ = 0;            ///< the signal-like cause this side ended it with (15 terminate, 9 kill), where the system keeps none
+    PipeWriter stdin_;
     Pipe stdout_, stderr_, events_;
 };
 

@@ -13,6 +13,7 @@
 //   envset NAME            "unset", or "=" and the variable's value
 //   args TEXT...           each TEXT as received (UTF-8), each followed by a NUL
 //   cat                    stdin to stdout until it ends
+//   serve                  for each line "N" on stdin: "blob N", a line break, N bytes "b" and a line break; ends with its input
 //   count                  the number of bytes on stdin, no line break
 //   flood N                before reading anything: N bytes "o" to stdout and N bytes "e" to stderr, a block of each in turn; then cat
 //   countlater PATH        close stdout and stderr, then write the number of bytes on stdin to the file PATH
@@ -138,6 +139,13 @@ int main(int argc, char** argv)
 #else
         for (int i = 2; i < argc; ++i) { put(stdout, argv[i]); put(stdout, std::string_view("\0", 1)); }
 #endif
+        return 0;
+    }
+    if (mode == "serve") {
+        for (char line[64]; std::fgets(line, sizeof line, stdin);) {
+            const std::size_t n = static_cast<std::size_t>(std::atoll(line));
+            put(stdout, "blob " + std::to_string(n) + "\n" + std::string(n, 'b') + "\n");
+        }
         return 0;
     }
     if (mode == "cat") { readInput([](std::string_view s) { put(stdout, s); }); return 0; }

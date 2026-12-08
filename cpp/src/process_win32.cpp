@@ -215,7 +215,7 @@ Handle inheritable(HANDLE h)
 
 Handle openNul(DWORD access) { return Handle{::CreateFileW(L"NUL", access, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr)}; }
 
-/// Starts `spec` with stdout and stderr as `out` and `err` say. A string stdinFrom gets `pipes.in`, which the caller feeds.
+/// Starts `spec` with stdout and stderr as `out` and `err` say. A string or Piped stdinFrom gets `pipes.in`, which the caller writes.
 std::expected<Child, PlatformError> start(const ProcessSpec& spec, const OutputStream& out, const ErrorStream& err, Pipes& pipes)
 {
     if (const auto fault = detail::specFault(spec))
@@ -241,8 +241,8 @@ std::expected<Child, PlatformError> start(const ProcessSpec& spec, const OutputS
     std::wstring command = quotedArgument(first);
     for (std::size_t i = 1; i < spec.argv.size(); ++i) command += L" " + quotedArgument(win32::widen(spec.argv[i]));
 
-    const bool fed = std::holds_alternative<std::string>(spec.stdinFrom);
-    if ((fed && !pipes.in.open()) || (std::holds_alternative<Piped>(out) && !pipes.out.open()) || (std::holds_alternative<Piped>(err) && !pipes.err.open()))
+    const bool pipedInput = std::holds_alternative<std::string>(spec.stdinFrom) || std::holds_alternative<Piped>(spec.stdinFrom);
+    if ((pipedInput && !pipes.in.open()) || (std::holds_alternative<Piped>(out) && !pipes.out.open()) || (std::holds_alternative<Piped>(err) && !pipes.err.open()))
         return std::unexpected(win32::lastError("create the pipes for " + what));
     if (!spec.eventPipeVariable.empty() && !pipes.events.open()) return std::unexpected(win32::lastError("create the event pipe for " + what));
 
@@ -265,7 +265,7 @@ std::expected<Child, PlatformError> start(const ProcessSpec& spec, const OutputS
         return inherited(which, GENERIC_WRITE);
     };
     if (std::holds_alternative<NullDevice>(spec.stdinFrom)) cin = inheritable(openNul(GENERIC_READ).get());
-    else if (fed) cin = inheritable(pipes.in.read.get());
+    else if (pipedInput) cin = inheritable(pipes.in.read.get());
     else cin = inherited(STD_INPUT_HANDLE, GENERIC_READ);
     cout = outputHandle(out, STD_OUTPUT_HANDLE, pipes.out);
     const bool merged = std::holds_alternative<WithStdout>(err);
@@ -340,6 +340,49 @@ void closeNative(std::intptr_t& h)
 
 }  // namespace
 
+PipeWriter& PipeWriter::operator=(PipeWriter&& o) noexcept
+{
+    if (this != &o) {
+        close();
+        native_ = o.native_;
+        event_ = o.event_;
+        o.native_ = o.event_ = -1;
+    }
+    return *this;
+}
+
+void PipeWriter::close()
+{
+    if (native_ != -1) ::CloseHandle(reinterpret_cast<HANDLE>(native_));
+    if (event_ != -1) ::CloseHandle(reinterpret_cast<HANDLE>(event_));
+    native_ = event_ = -1;
+}
+
+std::expected<void, PlatformError> PipeWriter::write(std::string_view data, std::optional<std::chrono::milliseconds> timeout)
+{
+    if (native_ == -1) return std::unexpected(PlatformError{"write to a child's input", ERROR_INVALID_HANDLE, "cannot write to a child's input: the pipe is not open"});
+    const HANDLE pipe = reinterpret_cast<HANDLE>(native_);
+    const HANDLE done = reinterpret_cast<HANDLE>(event_);
+    const detail::Deadline deadline{timeout};
+    const auto fail = [&](DWORD code) {
+        close();
+        return std::unexpected(win32::lastError("write to a child's input", code));
+    };
+    while (!data.empty()) {
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = done;
+        const DWORD want = static_cast<DWORD>(std::min<std::size_t>(data.size(), 1u << 16));
+        if (!::WriteFile(pipe, data.data(), want, nullptr, &overlapped) && ::GetLastError() != ERROR_IO_PENDING) return fail(::GetLastError());
+        const bool late = ::WaitForSingleObject(done, static_cast<DWORD>(deadline.msLeft(INFINITE))) == WAIT_TIMEOUT;
+        if (late) ::CancelIoEx(pipe, &overlapped);
+        DWORD written = 0;
+        // Waits: after a cancel the system still holds the buffer until it lets go.
+        if (!::GetOverlappedResult(pipe, &overlapped, &written, TRUE)) return fail(late ? WAIT_TIMEOUT : ::GetLastError());
+        data.remove_prefix(written);
+    }
+    return {};
+}
+
 Pipe& Pipe::operator=(Pipe&& o) noexcept
 {
     if (this != &o) {
@@ -406,16 +449,17 @@ std::expected<void, PlatformError> writeToInherited(std::string_view handleText,
 }
 
 Child::Child(Child&& o) noexcept
-    : id_(o.id_), leadsGroup_(o.leadsGroup_), status_(o.status_), handle_(o.handle_), group_(o.group_), endedBy_(o.endedBy_), stdout_(std::move(o.stdout_)),
-      stderr_(std::move(o.stderr_)), events_(std::move(o.events_))
+    : id_(o.id_), leadsGroup_(o.leadsGroup_), status_(o.status_), handle_(o.handle_), group_(o.group_), endedBy_(o.endedBy_), stdin_(std::move(o.stdin_)),
+      stdout_(std::move(o.stdout_)), stderr_(std::move(o.stderr_)), events_(std::move(o.events_))
 {
     o.id_ = 0;
     o.handle_ = 0;
     o.group_ = 0;
 }
 
-void Child::attachPipes(Pipe out, Pipe err, Pipe events)
+void Child::attachPipes(PipeWriter in, Pipe out, Pipe err, Pipe events)
 {
+    stdin_ = std::move(in);
     stdout_ = std::move(out);
     stderr_ = std::move(err);
     events_ = std::move(events);
@@ -434,6 +478,7 @@ Child& Child::operator=(Child&& o) noexcept
         handle_ = o.handle_;
         group_ = o.group_;
         endedBy_ = o.endedBy_;
+        stdin_ = std::move(o.stdin_);
         stdout_ = std::move(o.stdout_);
         stderr_ = std::move(o.stderr_);
         events_ = std::move(o.events_);
@@ -484,12 +529,18 @@ std::expected<Child, PlatformError> spawn(const ProcessSpec& spec)
         return std::unexpected(PlatformError{"start a process", ERROR_INVALID_PARAMETER, "cannot start a process: nothing would feed its input; use runCaptured"});
     Pipes pipes;
     auto child = start(spec, spec.stdoutTo, spec.stderrTo, pipes);
-    if (child) child->attachPipes(pipes.out.takeRead(), pipes.err.takeRead(), pipes.events.takeRead());
+    if (!child) return child;
+    PipeWriter input;
+    if (pipes.in.write.valid())
+        input = PipeWriter{reinterpret_cast<std::intptr_t>(pipes.in.write.release()), reinterpret_cast<std::intptr_t>(pipes.in.written.release())};
+    child->attachPipes(std::move(input), pipes.out.takeRead(), pipes.err.takeRead(), pipes.events.takeRead());
     return child;
 }
 
 std::expected<Captured, PlatformError> runCaptured(const ProcessSpec& spec, const CaptureOptions& options)
 {
+    if (std::holds_alternative<Piped>(spec.stdinFrom))
+        return std::unexpected(PlatformError{"capture output", ERROR_INVALID_PARAMETER, "cannot capture output: nobody would write the piped input; give the bytes, or use spawn"});
     if (!std::holds_alternative<Unset>(spec.stdoutTo) && !std::holds_alternative<Piped>(spec.stdoutTo))
         return std::unexpected(PlatformError{"capture output", ERROR_INVALID_PARAMETER, "cannot capture output: the process spec sends stdout elsewhere"});
     Pipes pipes;
