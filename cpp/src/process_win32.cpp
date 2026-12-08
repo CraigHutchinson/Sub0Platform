@@ -67,6 +67,7 @@ struct ChildPipe
 struct InputPipe
 {
     Handle read, write;
+    Handle written;   ///< the event of the write under way
     bool open()
     {
         static std::atomic<unsigned> count{0};
@@ -76,7 +77,8 @@ struct InputPipe
                                        PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1u << 16, 1u << 16, 0, nullptr));
         if (!write.valid()) return false;
         read.reset(::CreateFileW(name.c_str(), GENERIC_READ | FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr));
-        return read.valid();
+        written.reset(::CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        return read.valid() && written.valid();
     }
 };
 
@@ -91,9 +93,9 @@ struct Pipes
 class Feeder
 {
 public:
-    Feeder(Handle pipe, std::string_view data) : pipe_(std::move(pipe)), data_(data), done_(::CreateEventW(nullptr, TRUE, FALSE, nullptr))
+    Feeder(Handle pipe, Handle written, std::string_view data) : pipe_(std::move(pipe)), data_(data), done_(std::move(written))
     {
-        if (data_.empty() || !done_.valid()) pipe_.reset();   // closing it is the end of the child's input
+        if (data_.empty()) pipe_.reset();   // closing it is the end of the child's input
     }
     Feeder(const Feeder&) = delete;
     Feeder& operator=(const Feeder&) = delete;
@@ -498,7 +500,7 @@ std::expected<Captured, PlatformError> runCaptured(const ProcessSpec& spec, cons
 
     std::string_view input;
     if (const auto* bytes = std::get_if<std::string>(&spec.stdinFrom)) input = *bytes;
-    Feeder feeder{std::move(pipes.in.write), input};
+    Feeder feeder{std::move(pipes.in.write), std::move(pipes.in.written), input};
 
     Captured c;
     detail::OutputTail output{c.output, c.truncated, options.maxBytes}, errors{c.errorOutput, c.errorTruncated, options.maxBytes};
