@@ -86,11 +86,18 @@ void closeSocket(NativeSocket s);
 /// is an error, on every system.
 [[nodiscard]] std::expected<SocketListener, PlatformError> listenLoopback(std::uint16_t port);
 
+/// Listen on `host`:`port` (e.g. `"127.0.0.1"`, `"0.0.0.0"`, `"::"`, or a specific address/name); 0 lets the system choose (see port()).
+/// A port another listener holds is an error, on every system.
+[[nodiscard]] std::expected<SocketListener, PlatformError> listenTcp(const std::string& host, std::uint16_t port);
+
 /// Wait until one of `listeners` has a connection waiting: its index, or nullopt when `timeout` passed first.
 [[nodiscard]] std::optional<std::size_t> waitForConnection(std::span<const SocketListener* const> listeners,
                                                            std::optional<std::chrono::milliseconds> timeout = std::nullopt);
 
 /// True when something on this host accepts connections on 127.0.0.1:`port`.
 [[nodiscard]] bool loopbackPortInUse(std::uint16_t port);
+
+/// True when something accepts connections on `host`:`port` (`"0.0.0.0"` probes `"127.0.0.1"`, `"::"` probes `"::1"` or `"127.0.0.1"`).
+[[nodiscard]] bool tcpPortInUse(const std::string& host, std::uint16_t port);
 
 }  // namespace sub0platform

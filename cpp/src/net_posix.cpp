@@ -49,6 +49,12 @@ int waitOne(int fd, short events, const Deadline& deadline)
     }
 }
 
+std::string stripBrackets(std::string_view host)
+{
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') return std::string{host.substr(1, host.size() - 2)};
+    return std::string{host};
+}
+
 }  // namespace
 
 void closeSocket(NativeSocket s)
@@ -192,6 +198,44 @@ std::expected<SocketListener, PlatformError> listenLoopback(std::uint16_t port)
     return SocketListener{fd, ntohs(a.sin_port)};
 }
 
+std::expected<SocketListener, PlatformError> listenTcp(const std::string& host, std::uint16_t port)
+{
+    const std::string addr = stripBrackets(host);
+    if (addr.empty()) return std::unexpected(PlatformError{"listen", EINVAL, "cannot listen: host is empty"});
+    const std::string where = addr + ":" + std::to_string(port);
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    addrinfo* res = nullptr;
+    if (const int rc = ::getaddrinfo(addr.c_str(), std::to_string(port).c_str(), &hints, &res); rc != 0 || !res)
+        return std::unexpected(PlatformError{"resolve " + addr, rc, "cannot resolve " + addr + ": " + ::gai_strerror(rc)});
+    int err = EADDRNOTAVAIL;
+    for (const addrinfo* a = res; a; a = a->ai_next) {
+        const int fd = ::socket(a->ai_family, a->ai_socktype | SOCK_CLOEXEC | SOCK_NONBLOCK, a->ai_protocol);
+        if (fd < 0) { err = errno; continue; }
+        const int one = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        if (a->ai_family == AF_INET6 && (addr == "::" || addr == "0:0:0:0:0:0:0:0")) {
+            const int zero = 0;
+            ::setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+        }
+        if (::bind(fd, a->ai_addr, a->ai_addrlen) == 0 && ::listen(fd, 64) == 0) {
+            sockaddr_storage ss{};
+            socklen_t len = sizeof ss;
+            ::getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &len);
+            std::uint16_t boundPort = port;
+            if (ss.ss_family == AF_INET) boundPort = ntohs(reinterpret_cast<const sockaddr_in*>(&ss)->sin_port);
+            else if (ss.ss_family == AF_INET6) boundPort = ntohs(reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_port);
+            ::freeaddrinfo(res);
+            return SocketListener{fd, boundPort};
+        }
+        err = errno;
+        ::close(fd);
+    }
+    ::freeaddrinfo(res);
+    return std::unexpected(sysError("listen on " + where, err));
+}
+
 std::optional<std::size_t> waitForConnection(std::span<const SocketListener* const> listeners, std::optional<std::chrono::milliseconds> timeout)
 {
     std::vector<pollfd> fds;
@@ -208,5 +252,13 @@ std::optional<std::size_t> waitForConnection(std::span<const SocketListener* con
 }
 
 bool loopbackPortInUse(std::uint16_t port) { return connectTcp("127.0.0.1", port).has_value(); }
+
+bool tcpPortInUse(const std::string& host, std::uint16_t port)
+{
+    const std::string addr = stripBrackets(host);
+    if (addr.empty() || addr == "0.0.0.0") return connectTcp("127.0.0.1", port).has_value();
+    if (addr == "::" || addr == "0:0:0:0:0:0:0:0") return connectTcp("::1", port).has_value() || connectTcp("127.0.0.1", port).has_value();
+    return connectTcp(addr, port).has_value();
+}
 
 }  // namespace sub0platform

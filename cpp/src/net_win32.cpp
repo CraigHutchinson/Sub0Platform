@@ -42,6 +42,12 @@ int connectBlocking(SOCKET s, const sockaddr* addr, int len)
     return err;
 }
 
+std::string stripBrackets(std::string_view host)
+{
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']') return std::string{host.substr(1, host.size() - 2)};
+    return std::string{host};
+}
+
 }  // namespace
 
 void closeSocket(NativeSocket s)
@@ -187,6 +193,45 @@ std::expected<SocketListener, PlatformError> listenLoopback(std::uint16_t port)
     return SocketListener{static_cast<NativeSocket>(s), ntohs(a.sin_port)};
 }
 
+std::expected<SocketListener, PlatformError> listenTcp(const std::string& host, std::uint16_t port)
+{
+    const std::string addr = stripBrackets(host);
+    if (addr.empty()) return std::unexpected(PlatformError{"listen", WSAEINVAL, "cannot listen: host is empty"});
+    const std::string where = addr + ":" + std::to_string(port);
+    if (!win32::winsockReady()) return std::unexpected(win32::socketError("start Winsock"));
+    addrinfo hints{};
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    addrinfo* res = nullptr;
+    if (const int rc = ::getaddrinfo(addr.c_str(), std::to_string(port).c_str(), &hints, &res); rc != 0 || !res)
+        return std::unexpected(PlatformError{"resolve " + addr, rc, "cannot resolve " + addr + ": " + win32::errorText(static_cast<DWORD>(rc))});
+    int err = WSAEADDRNOTAVAIL;
+    for (const addrinfo* a = res; a; a = a->ai_next) {
+        const SOCKET s = win32::newSocket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (s == INVALID_SOCKET) { err = ::WSAGetLastError(); continue; }
+        const BOOL on = TRUE;
+        ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&on), sizeof on);
+        if (a->ai_family == AF_INET6 && (addr == "::" || addr == "0:0:0:0:0:0:0:0")) {
+            const BOOL zero = FALSE;
+            ::setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&zero), sizeof zero);
+        }
+        if (::bind(s, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0 && ::listen(s, 64) == 0) {
+            sockaddr_storage ss{};
+            int len = sizeof ss;
+            ::getsockname(s, reinterpret_cast<sockaddr*>(&ss), &len);
+            std::uint16_t boundPort = port;
+            if (ss.ss_family == AF_INET) boundPort = ntohs(reinterpret_cast<const sockaddr_in*>(&ss)->sin_port);
+            else if (ss.ss_family == AF_INET6) boundPort = ntohs(reinterpret_cast<const sockaddr_in6*>(&ss)->sin6_port);
+            ::freeaddrinfo(res);
+            return SocketListener{static_cast<NativeSocket>(s), boundPort};
+        }
+        err = ::WSAGetLastError();
+        ::closesocket(s);
+    }
+    ::freeaddrinfo(res);
+    return std::unexpected(win32::socketError("listen on " + where, err));
+}
+
 std::optional<std::size_t> waitForConnection(std::span<const SocketListener* const> listeners, std::optional<std::chrono::milliseconds> timeout)
 {
     std::vector<WSAPOLLFD> fds;
@@ -199,5 +244,13 @@ std::optional<std::size_t> waitForConnection(std::span<const SocketListener* con
 }
 
 bool loopbackPortInUse(std::uint16_t port) { return connectTcp("127.0.0.1", port).has_value(); }
+
+bool tcpPortInUse(const std::string& host, std::uint16_t port)
+{
+    const std::string addr = stripBrackets(host);
+    if (addr.empty() || addr == "0.0.0.0") return connectTcp("127.0.0.1", port).has_value();
+    if (addr == "::" || addr == "0:0:0:0:0:0:0:0") return connectTcp("::1", port).has_value() || connectTcp("127.0.0.1", port).has_value();
+    return connectTcp(addr, port).has_value();
+}
 
 }  // namespace sub0platform

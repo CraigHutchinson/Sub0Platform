@@ -58,8 +58,26 @@ int main()
                 CHECK(end.has_value() && end->has_value() && **end == 0);
             }
             CHECK(loopbackPortInUse(l->port()));
+            CHECK(tcpPortInUse("127.0.0.1", l->port()));
             auto again = listenLoopback(l->port());   // the port is held: refused on every system
             CHECK(!again.has_value());
+        }
+        {   // listenTcp on wildcard IPv4 ("0.0.0.0") accepts local TCP connections and rejects empty/duplicate binds
+            CHECK(!listenTcp("", 0).has_value());
+            auto any = listenTcp("0.0.0.0", 0);
+            CHECK(any.has_value() && any->port() != 0);
+            if (any) {
+                auto c = connectTcp("127.0.0.1", any->port());
+                CHECK(c.has_value());
+                auto a = any->accept(5s);
+                CHECK(a.has_value() && a->has_value());
+                if (c && a && *a) {
+                    CHECK(c->writeAll("lan").has_value());
+                    CHECK(readAll(**a, 3) == "lan");
+                }
+                CHECK(tcpPortInUse("0.0.0.0", any->port()));
+                CHECK(!listenTcp("0.0.0.0", any->port()).has_value());
+            }
         }
         CHECK(!connectTcp("127.0.0.1", 1).has_value());   // nothing listens on port 1 on a build host
         auto bad = connectTcp("s0q-no-such-host.invalid", 80);
