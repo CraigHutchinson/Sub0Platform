@@ -83,5 +83,18 @@ int main()
         unsetEnvironment(name);
         CHECK(!getEnvironment(name).has_value());
     }
+    {   // the process facts are read from the text of /proc/PID/status and stat; a name with spaces and parentheses does not shift the session
+        const auto facts = parseProcessFacts("Name:\ta b) c\nPid:\t42\nPPid:\t7\nUid:\t1000\t1000\nVmRSS:\t  2048 kB\nThreads:\t3\n", "42 (a b) c) S 7 42 40 0 -1");
+        CHECK(facts && facts->id == 42 && facts->parent == 7 && facts->user == 1000 && facts->threads == 3 && facts->residentMiB == 2 && facts->session == 40 && facts->name == "a b) c");
+        CHECK(!parseProcessFacts("Name:\tx\n", "1 (x) S 0 1 1"));
+        CHECK(!parseProcessFacts("Pid:\t1\nThreads:\t1\n", "no parenthesis"));
+    }
+#ifdef __linux__
+    {   // the table holds this process, with threads and a user
+        bool self = false;
+        for (const ProcessFacts& p : processTable()) self = self || (p.id == currentProcess() && p.threads >= 1 && p.user == currentUser());
+        CHECK(self);
+    }
+#endif
     return finish();
 }

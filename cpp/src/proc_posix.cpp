@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <signal.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <charconv>
@@ -55,6 +56,28 @@ bool isAlive(ProcessId id, std::uint64_t expectedStart)
     auto st = readStat(id);
     return st && st->state != 'Z' && st->state != 'X' && st->start == expectedStart;
 }
+
+std::vector<ProcessFacts> processTable()
+{
+    std::vector<ProcessFacts> out;
+    for (const ProcessId id : allProcesses()) {
+        const std::string dir = "/proc/" + std::to_string(id);
+        const auto status = slurp(dir + "/status");
+        const auto stat = slurp(dir + "/stat");
+        if (!status || !stat) continue;
+        if (auto facts = parseProcessFacts(*status, *stat)) out.push_back(std::move(*facts));
+    }
+    return out;
+}
+
+std::optional<std::uint64_t> processLimit()
+{
+    rlimit limit{};
+    if (::getrlimit(RLIMIT_NPROC, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) return std::nullopt;
+    return static_cast<std::uint64_t>(limit.rlim_cur);
+}
+
+std::uint64_t currentUser() { return static_cast<std::uint64_t>(::getuid()); }
 
 std::optional<ProcessUsage> processUsage(ProcessId id)
 {

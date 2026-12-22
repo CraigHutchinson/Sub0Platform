@@ -43,6 +43,25 @@ struct ProcessUsage
 /// Every process this user can see, live or zombie, in no particular order.
 [[nodiscard]] std::vector<ProcessId> allProcesses();
 
+/// One process of the table: its tree and session, its owner and what it holds.
+struct ProcessFacts
+{
+    ProcessId id = 0, parent = 0, session = 0;   ///< session: the leader's id; a process that lost its parent stays in its session
+    std::uint64_t user = 0;                      ///< the real user id
+    std::uint64_t threads = 0;
+    std::uint64_t residentMiB = 0;
+    std::string name;
+};
+
+/// Every process this user can see, with its facts, in one pass; one that ends while being read is left out. Windows: empty (not implemented).
+[[nodiscard]] std::vector<ProcessFacts> processTable();
+
+/// The most processes and threads this user may have (POSIX: the soft RLIMIT_NPROC); nullopt when unlimited or not such a system.
+[[nodiscard]] std::optional<std::uint64_t> processLimit();
+
+/// The real user id of this process (Windows: 0).
+[[nodiscard]] std::uint64_t currentUser();
+
 /// The arguments `id` was started with, or nullopt when it does not exist or cannot be read.
 [[nodiscard]] std::optional<std::vector<std::string>> commandLine(ProcessId id);
 
@@ -88,6 +107,9 @@ struct ProcStat
 };
 /// Parse the text of /proc/PID/stat; the command name may hold spaces and parentheses, so fields are read after the LAST ')'.
 [[nodiscard]] std::optional<ProcStat> parseProcStat(std::string_view text);
+/// The facts the text of /proc/PID/status and /proc/PID/stat give (the id, parent, user, threads, memory and name from the first; the session from the
+/// second); nullopt when either is not such a text.
+[[nodiscard]] std::optional<ProcessFacts> parseProcessFacts(std::string_view status, std::string_view stat);
 /// Split the NUL-separated text of /proc/PID/cmdline into arguments (a trailing NUL ends the last argument, it does not add an empty one).
 [[nodiscard]] std::vector<std::string> parseCmdline(std::string_view text);
 
