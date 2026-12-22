@@ -72,6 +72,10 @@ bool isAlive(ProcessId id, std::uint64_t expectedStart)
     return start && *start == expectedStart && running(h.get());
 }
 
+std::vector<ProcessFacts> processTable() { return {}; }
+std::optional<std::uint64_t> processLimit() { return std::nullopt; }
+std::uint64_t currentUser() { return 0; }
+
 std::optional<ProcessUsage> processUsage(ProcessId id)
 {
     const Handle h = openProcess(id);
