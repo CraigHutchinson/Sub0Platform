@@ -35,7 +35,11 @@ namespace sub0platform {
 struct ProcessUsage
 {
     double cpuSeconds = 0;
-    std::optional<std::uint64_t> contextSwitches{};   ///< POSIX: voluntary and involuntary; Windows: not counted per process (nullopt)
+    /// The main thread's context switches, the two kinds apart. A voluntary one is a wait the program chose (a wake-up from a sleep or a poll shows here);
+    /// an involuntary one is the scheduler taking the processor away, which rises with the load of the machine. nullopt where the system does not count
+    /// them per process (Windows).
+    std::optional<std::uint64_t> voluntarySwitches{};
+    std::optional<std::uint64_t> involuntarySwitches{};
 };
 /// nullopt when `id` does not exist or cannot be read.
 [[nodiscard]] std::optional<ProcessUsage> processUsage(ProcessId id);

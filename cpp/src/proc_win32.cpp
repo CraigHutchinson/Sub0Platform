@@ -82,7 +82,7 @@ std::optional<ProcessUsage> processUsage(ProcessId id)
     if (!h.valid()) return std::nullopt;
     FILETIME creation{}, exit{}, kernel{}, user{};
     if (!::GetProcessTimes(h.get(), &creation, &exit, &kernel, &user)) return std::nullopt;
-    return ProcessUsage{static_cast<double>(win32::ticks(kernel) + win32::ticks(user)) / 1e7, std::nullopt};
+    return ProcessUsage{static_cast<double>(win32::ticks(kernel) + win32::ticks(user)) / 1e7, std::nullopt, std::nullopt};
 }
 
 std::vector<ProcessId> allProcesses()

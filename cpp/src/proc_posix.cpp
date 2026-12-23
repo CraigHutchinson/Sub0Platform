@@ -94,14 +94,14 @@ std::optional<ProcessUsage> processUsage(ProcessId id)
     ProcessUsage u;
     u.cpuSeconds = static_cast<double>(utime + stime) / static_cast<double>(::sysconf(_SC_CLK_TCK));
     if (auto status = slurp("/proc/" + std::to_string(id) + "/status")) {
-        std::uint64_t total = 0;
-        bool any = false;
-        for (const char* key : {"voluntary_ctxt_switches:", "nonvoluntary_ctxt_switches:"})
-            if (auto p = status->find(key); p != std::string::npos) {
-                total += std::strtoull(status->c_str() + p + std::char_traits<char>::length(key), nullptr, 10);
-                any = true;
-            }
-        if (any) u.contextSwitches = total;
+        // Each key is matched with the newline before it: "voluntary_ctxt_switches:" is also the tail of "nonvoluntary_ctxt_switches:".
+        const auto count = [&](std::string_view key) -> std::optional<std::uint64_t> {
+            const auto at = status->find(key);
+            if (at == std::string::npos) return std::nullopt;
+            return std::strtoull(status->c_str() + at + key.size(), nullptr, 10);
+        };
+        u.voluntarySwitches = count("\nvoluntary_ctxt_switches:");
+        u.involuntarySwitches = count("\nnonvoluntary_ctxt_switches:");
     }
     return u;
 }

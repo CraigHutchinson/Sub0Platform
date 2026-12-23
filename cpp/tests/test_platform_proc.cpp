@@ -90,6 +90,14 @@ int main()
         CHECK(!parseProcessFacts("Pid:\t1\nThreads:\t1\n", "no parenthesis"));
     }
 #ifdef __linux__
+    {   // the two kinds of context switch are counted apart: each sleep of this (the main) thread is a wait it chose
+        constexpr std::uint64_t kSleeps = 20;
+        const auto before = processUsage(currentProcess());
+        for (std::uint64_t i = 0; i < kSleeps; ++i) std::this_thread::sleep_for(1ms);
+        const auto after = processUsage(currentProcess());
+        CHECK(before && after && before->voluntarySwitches && after->voluntarySwitches && before->involuntarySwitches && after->involuntarySwitches);
+        if (before && after && before->voluntarySwitches && after->voluntarySwitches) CHECK_GE(*after->voluntarySwitches - *before->voluntarySwitches, kSleeps);
+    }
     {   // the table holds this process, with threads and a user
         bool self = false;
         for (const ProcessFacts& p : processTable()) self = self || (p.id == currentProcess() && p.threads >= 1 && p.user == currentUser());
